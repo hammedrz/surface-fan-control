@@ -1,0 +1,9 @@
+{
+  "uuid": "surface-fan-control@hamed",
+  "name": "Surface Fan Control",
+  "description": "Fan speed control for Microsoft Surface devices from the top bar: automatic, five presets, custom curves or a fixed speed. Needs the surface-fan-daemon system service.",
+  "shell-version": [
+    "50"
+  ],
+  "version-name": "0.1.0"
+}

@@ -1,0 +1,78 @@
+.surface-fan-panel-label {
+    font-feature-settings: "tnum";
+    padding-left: 4px;
+}
+
+.surface-fan-rpm {
+    font-size: 1.5em;
+    font-weight: bold;
+    font-feature-settings: "tnum";
+}
+
+.surface-fan-detail {
+    color: #9a9a9a;
+    font-feature-settings: "tnum";
+}
+
+.surface-fan-problem {
+    color: #e5a50a;
+}
+
+/* the two curve plots */
+.surface-fan-plot {
+    width: 420px;       /* also keeps the popup the same width in every mode */
+    height: 118px;
+}
+
+.surface-fan-plot-title {
+    font-weight: bold;
+    font-feature-settings: "tnum";
+}
+
+.surface-fan-plot-asks {
+    color: #9a9a9a;
+    font-feature-settings: "tnum";
+}
+
+/* the mode bar: one rounded track, the highlight slides between the choices */
+.surface-fan-bar {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-radius: 99px;
+    padding: 3px;
+}
+
+.surface-fan-bar-thumb {
+    background-color: -st-accent-color;
+    border-radius: 99px;
+}
+
+.surface-fan-bar-button {
+    border-radius: 99px;
+    padding: 6px 2px;
+    font-weight: bold;
+    background-color: transparent;
+    border-width: 0;
+    box-shadow: none;
+}
+
+.surface-fan-bar-button:hover,
+.surface-fan-bar-button:focus {
+    background-color: rgba(255, 255, 255, 0.07);
+}
+
+.surface-fan-bar-button:checked,
+.surface-fan-bar-button:checked:hover {
+    color: -st-accent-fg-color;
+    background-color: transparent;
+}
+
+.surface-fan-mode {
+    color: #9a9a9a;
+    font-size: 0.9em;
+}
+
+.surface-fan-slider-value {
+    font-feature-settings: "tnum";
+    min-width: 5.5em;
+    text-align: right;
+}

@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""surface-fanctl: talk to surface-fan-daemon from a terminal.
+
+    surface-fanctl                 show the fan speed, temperatures and mode
+    surface-fanctl auto            leave the fan to the EC
+    surface-fanctl preset 3        preset curve 1 (gentle) to 5 (maximum)
+    surface-fanctl fixed 6000      at least this many rpm
+    surface-fanctl custom          use the custom curve
+    surface-fanctl json            the daemon's full reply as JSON
+"""
+import json, os, socket, sys
+
+SOCKET_PATH = os.environ.get("SURFACE_FAN_SOCKET", "/run/surface-fan-control/control.sock")
+
+
+def call(request):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3)
+    try:
+        s.connect(SOCKET_PATH)
+    except OSError as e:
+        sys.exit(f"cannot reach the fan daemon at {SOCKET_PATH}: {e.strerror}\n"
+                 "is it running?  systemctl status surface-fan-control")
+    s.sendall(json.dumps(request).encode() + b"\n")
+    data = b""
+    while b"\n" not in data:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    reply = json.loads(data)
+    if not reply.get("ok"):
+        sys.exit("refused: " + reply.get("error", "unknown reason"))
+    return reply
+
+
+def show(reply):
+    st, se = reply["status"], reply["settings"]
+    if se["mode"] == "preset":
+        mode = f"preset {se['preset']} ({se['presets'][se['preset'] - 1]['name']})"
+    elif se["mode"] == "custom":
+        mode = "custom curve"
+    elif se["mode"] == "fixed":
+        mode = f"fixed, at least {se['fixed_rpm']} rpm"
+    else:
+        mode = "auto (EC's own curve)"
+    fmt = lambda v, unit: "?" if v is None else f"{v:g} {unit}"
+    print(f"fan {fmt(st['rpm'], 'rpm')}   CPU {fmt(st['cpu'], 'C')}   skin {fmt(st['skin'], 'C')}")
+    print(f"mode: {mode}")
+    asked = st["asked"]
+    print("asked the EC for: " + ("nothing yet" if asked is None else
+                                  "its own curve" if asked <= se["release_rpm"] and se["mode"] != "fixed"
+                                  else f"at least {asked} rpm ({st['reason']})"))
+    if not st["ec_ok"]:
+        print("PROBLEM: " + (st["error"] or "the EC is not answering"))
+    if reply.get("simulated"):
+        print("(simulated EC)")
+
+
+def main():
+    a = sys.argv[1:]
+    try:
+        if not a or a[0] == "status":
+            show(call({"cmd": "status"}))
+        elif a[0] == "json":
+            print(json.dumps(call({"cmd": "status"}), indent=2))
+        elif a[0] == "auto":
+            show(call({"cmd": "set", "settings": {"mode": "auto"}}))
+        elif a[0] == "preset" and len(a) == 2:
+            show(call({"cmd": "set", "settings": {"mode": "preset", "preset": int(a[1])}}))
+        elif a[0] == "fixed" and len(a) == 2:
+            show(call({"cmd": "set", "settings": {"mode": "fixed", "fixed_rpm": int(a[1])}}))
+        elif a[0] == "custom" and len(a) == 1:
+            show(call({"cmd": "set", "settings": {"mode": "custom"}}))
+        else:
+            sys.exit(__doc__.strip())
+    except ValueError:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()

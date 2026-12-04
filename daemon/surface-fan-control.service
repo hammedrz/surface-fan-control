@@ -1,0 +1,17 @@
+[Unit]
+Description=Fan control for Microsoft Surface devices (minimum fan speed by curve, preset or fixed value)
+
+[Service]
+ExecStartPre=/sbin/modprobe surface_aggregator_cdev
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/surface-fan-daemon
+RuntimeDirectory=surface-fan-control
+RuntimeDirectoryMode=0755
+StateDirectory=surface-fan-control
+Restart=on-failure
+RestartSec=5
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
