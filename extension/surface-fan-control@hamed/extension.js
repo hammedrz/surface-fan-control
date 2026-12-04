@@ -475,7 +475,11 @@ class FanButton extends PanelMenu.Button {
             const points = curve[plot.key];
             plot.setView({
                 ...common, points,
-                live: {temp, fanRpm: status.rpm, on: inUse ? points : null, winner: status.reason === plot.key},
+                live: {
+                    temp, fanRpm: status.rpm, on: inUse ? points : null,
+                    target: settings.mode === 'fixed' ? settings.fixed_rpm : null,
+                    winner: status.reason === plot.key,
+                },
             });
             plot.titleLabel.text = `${name}  ${formatTemp(temp, digits)}`;
             const shown = plot.points;

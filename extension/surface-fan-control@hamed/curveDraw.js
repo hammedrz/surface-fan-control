@@ -105,7 +105,8 @@ export class Geometry {
  * @param {number} o.release     rpm at or below which the fan is left to the EC (0 = don't show)
  * @param {Array}  o.curves      [{points, color, alpha = 1, dashed = false, handles = false, width = 2}]
  * @param {number} [o.fixedRpm]  draw a flat line at this rpm (fixed mode)
- * @param {object} [o.live]      {temp, fanRpm, on: points the live dot rides on, winner: bool}
+ * @param {object} [o.live]      {temp, fanRpm, on: the table that is asking (or null),
+ *                               target: an explicit rpm asked for instead (fixed speed), winner: bool}
  */
 export function drawPlot(cr, g, o) {
     const {xMin, xMax, xTick} = g.axis;
@@ -197,36 +198,46 @@ export function drawPlot(cr, g, o) {
     }
 
     const live = o.live;
-    if (live) {
+    if (live && live.temp !== null && live.temp !== undefined) {
+        // Where the machine is now, at the current temperature:
+        //   - the big green dot is the fan's real speed,
+        //   - the small light dot is what this table (or the fixed speed) asks for,
+        //   - the green line between them is how far apart the two are.
         const [lr, lg, lb] = COLORS.live;
-        // the fan's real speed: a thin line across the plot
-        if (live.fanRpm !== null && live.fanRpm !== undefined) {
-            const [, y] = g.toPixel(xMin, Math.min(g.rpmMax, live.fanRpm));
-            cr.setSourceRGBA(lr, lg, lb, 0.75);
-            cr.setLineWidth(1);
-            cr.setDash([2, 3], 0);
-            cr.moveTo(g.x0, y);
-            cr.lineTo(g.x0 + g.w, y);
+        const [x] = g.toPixel(live.temp, 0);
+        const target = live.target ?? (live.on && live.on.length >= 2 ? interp(live.on, live.temp) : null);
+        const hasFan = live.fanRpm !== null && live.fanRpm !== undefined;
+        const yFan = hasFan ? g.toPixel(live.temp, Math.min(g.rpmMax, live.fanRpm))[1] : null;
+        const yTarget = target === null ? null : g.toPixel(live.temp, Math.min(g.rpmMax, target))[1];
+
+        ink(0.18);                                   // a faint guide at the temperature
+        cr.setLineWidth(1);
+        cr.moveTo(Math.round(x) + 0.5, g.y0);
+        cr.lineTo(Math.round(x) + 0.5, bottom);
+        cr.stroke();
+
+        if (yFan !== null && yTarget !== null) {
+            cr.setSourceRGBA(lr, lg, lb, 1);
+            cr.setLineWidth(2.5);
+            cr.moveTo(x, yFan);
+            cr.lineTo(x, yTarget);
             cr.stroke();
-            cr.setDash([], 0);
         }
-        // the temperature now: a vertical line, and a dot where it meets the curve
-        if (live.temp !== null && live.temp !== undefined) {
-            const [x] = g.toPixel(live.temp, 0);
-            ink(0.55);
-            cr.setLineWidth(1);
-            cr.moveTo(Math.round(x) + 0.5, g.y0);
-            cr.lineTo(Math.round(x) + 0.5, bottom);
+        if (yTarget !== null) {
+            cr.arc(x, yTarget, live.winner ? 4.5 : 3.5, 0, 2 * Math.PI);
+            ink(1);
+            cr.fillPreserve();
+            cr.setSourceRGBA(0, 0, 0, 0.6);
+            cr.setLineWidth(1.5);
             cr.stroke();
-            if (live.on && live.on.length >= 2) {
-                const [, y] = g.toPixel(live.temp, interp(live.on, live.temp));
-                cr.arc(x, y, live.winner ? 6 : 4.5, 0, 2 * Math.PI);
-                cr.setSourceRGBA(lr, lg, lb, 1);
-                cr.fillPreserve();
-                cr.setSourceRGBA(0, 0, 0, 0.55);
-                cr.setLineWidth(1.5);
-                cr.stroke();
-            }
+        }
+        if (yFan !== null) {
+            cr.arc(x, yFan, 6, 0, 2 * Math.PI);
+            cr.setSourceRGBA(lr, lg, lb, 1);
+            cr.fillPreserve();
+            cr.setSourceRGBA(0, 0, 0, 0.6);
+            cr.setLineWidth(1.5);
+            cr.stroke();
         }
     }
 }
