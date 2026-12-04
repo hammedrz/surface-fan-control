@@ -11,7 +11,12 @@ Every curve has two tables: minimum fan speed by **CPU temperature** and by **su
 sensor `I_VTS1`). The fan follows whichever asks for more.
 
 Status: early. Made and tested on one Surface Pro 8 with GNOME Shell 50 and the
-[linux-surface](https://github.com/linux-surface/linux-surface) kernel.
+[linux-surface](https://github.com/linux-surface/linux-surface) kernel. For other models see
+[Which models](#which-models).
+
+![The popup: both tables of the curve with the live marker, and the mode bar](docs/popup-simulated.png)
+
+*The popup, captured in a test shell with a simulated fan.*
 
 ## What it can and cannot do
 
@@ -21,6 +26,48 @@ EC's own protection stays in place.
 
 On the Surface Pro 8 the EC ignores a request of 0; a request of 3000 rpm hands the fan back to the EC's own curve.
 That value ("hand-back speed") can be changed in the editor window under Advanced.
+
+## Which models
+
+Only the **Surface Pro 8** has been tested. Everything else in this section is theory: it is what should follow from
+how the app works, and nobody has tried it. If you try it on another model, please open an issue and say what
+happened.
+
+The app needs three things from a device:
+
+1. a fan;
+2. an embedded controller that is reached through the Surface Aggregator Module, with the `surface_aggregator_cdev`
+   kernel module available (linux-surface kernel);
+3. an EC that obeys the "minimum fan speed" request (Surface Aggregator category `FAN`, command `0x0b`).
+
+The third point is the uncertain one. The table below goes by which Surface models Windows itself sends that request
+on, as worked out by the [linux-surface-power](https://github.com/larsschellhas/linux-surface-power) project from
+Microsoft's own configuration for each model (its notes on fan outputs). That Windows uses the request on a model is
+a good sign that its EC understands it; it is not proof that this app works there.
+
+| Model | Expectation | Why |
+|---|---|---|
+| Surface Pro 8 | **Works** (tested) | The fan follows the request; 0 is ignored and 3000 rpm hands the fan back. |
+| Surface Laptop Studio 2 | Should work, first fan only | Windows uses the request on both fans; a tester of linux-surface-power reported that it moves the fan. This app only drives fan 1. |
+| Surface Laptop Studio (1st) | Should work, first fan only | Windows uses the request on this model. Not tried on Linux. |
+| Surface Laptop Go 2, Laptop Go 3 | Should work | Windows uses the request on these models. Not tried on Linux. |
+| Surface Pro 9 (Intel), Pro 10, Pro 11 (Intel), Laptop 5, Laptop 6, Laptop 7 (Intel) | Unknown | They have a fan and the same kind of EC, but Windows controls their fan with other requests (fan profiles and noise limits). Their ECs may or may not accept a minimum speed. |
+| Surface Book 3, Laptop 3, Laptop 4, Pro 7+ (models with a fan) | Unknown | Same kind of EC; Microsoft's configuration for them has no fan request at all. |
+| Surface Laptop 7 and Pro 11 with Snapdragon | Not as it is | Windows uses the request there, but the daemon looks for an x86 CPU temperature sensor and has never run on ARM. |
+| Fanless models: Surface Go line, Pro X, Pro 9 5G, the fanless Pro 7 / Pro 7+ variants | No | There is no fan to control. |
+| Older models whose EC is not driven by the Surface Aggregator driver | No | The daemon has no way to reach the EC. |
+
+Other things that differ between models:
+
+- **Hand-back speed.** On the Pro 8 a request of 0 is ignored and 3000 rpm returns the fan to the EC's own curve.
+  Another EC may treat 0 as "no minimum". The value is adjustable (editor window, Advanced).
+- **Surface sensor.** The surface table uses the EC sensor named `I_VTS1`. Where a device has no sensor of that
+  name, only the CPU table is used.
+- **Top speed.** Requests are capped at 8500 rpm, about what the Pro 8's EC runs by itself at its hottest. A model
+  with a different fan may have a different sensible maximum.
+
+If the daemon cannot use a device it says why: `surface-fanctl` prints the problem, for example that the EC does not
+answer the fan speed request.
 
 ## Parts
 
@@ -60,8 +107,8 @@ To remove everything: `./uninstall.sh`.
 
 Click the fan button:
 
-- At the top are the two tables of the curve in use. The vertical line is the temperature now, the green dot is
-  what that table asks for, and the dotted green line is the fan's real speed.
+- At the top are the two tables of the curve in use, each with a live marker at the temperature now: the big green
+  dot is the fan's real speed, the small light dot is what that table asks for, and the green line joins the two.
 - Drag a point on either plot to change the curve. What you see becomes the custom curve and the bar moves to
   **Custom**. The presets are not changed by this.
 - The bar below picks the mode: **Auto**, presets **1–5**, **Custom**, **Fixed**. **Fixed** shows a slider.
@@ -82,9 +129,9 @@ surface-fanctl auto
 
 - Any local user can change the fan mode: the control socket is open to all users of the machine.
 - One fan only (fan 1). Devices with two fans are not handled.
-- The fan request is the one Windows uses on these devices, found by the
+- The fan request is the one Windows uses on some Surface models, found by the
   [linux-surface-power](https://github.com/larsschellhas/linux-surface-power) project. Its effect has been measured
-  here on a Surface Pro 8 only.
+  here on a Surface Pro 8 only; see [Which models](#which-models).
 - If you run another tool that sends fan requests to the EC, the two will fight. Turn one of them off.
 
 ## Development
