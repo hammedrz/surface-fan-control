@@ -147,4 +147,4 @@ SURFACE_FAN_SOCKET=./fan.sock cli/surface-fanctl
 
 ## License
 
-Not chosen yet.
+MIT. See [LICENSE](LICENSE).
