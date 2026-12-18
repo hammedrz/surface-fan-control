@@ -183,5 +183,52 @@ class Logic(unittest.TestCase):
         self.assertEqual(lg.due(50, None, 62.0), 3000)
 
 
+class Watch(unittest.TestCase):
+    def run_for(self, watch, start, seconds, rpm, asked, release=3000):
+        lines = []
+        for t in range(start, start + seconds):
+            lines += watch.check(float(t), rpm, 60.0, 44.0, asked, "skin", release)
+        return lines
+
+    def test_first_reading_then_quiet(self):
+        w = fand.FanWatch()
+        lines = self.run_for(w, 0, 100, 6000, 6000)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("fan watch: fan 6000 rpm, asked 6000"))
+
+    def test_jump_is_logged(self):
+        w = fand.FanWatch()
+        self.run_for(w, 0, 5, 6000, 6000)
+        self.assertEqual(self.run_for(w, 5, 5, 5500, 6000), [])          # small change: nothing
+        lines = self.run_for(w, 10, 5, 4800, 6000)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("changed from 6000 rpm", lines[0])
+
+    def test_stall_warns_once_then_recovers(self):
+        w = fand.FanWatch()
+        self.run_for(w, 0, 5, 7000, 7200)
+        lines = self.run_for(w, 5, 120, 226, 7200)
+        warnings = [l for l in lines if l.startswith("WARNING")]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("for 60 s", warnings[0])
+        lines = self.run_for(w, 125, 5, 7100, 7200)
+        self.assertTrue(any("no longer behind" in l for l in lines))
+
+    def test_no_stall_when_handed_back_to_the_ec(self):
+        w = fand.FanWatch()
+        lines = self.run_for(w, 0, 300, 0, 3000)                          # auto: EC may idle the fan
+        self.assertFalse(any(l.startswith("WARNING") for l in lines))
+
+    def test_status_every_ten_minutes(self):
+        w = fand.FanWatch()
+        lines = self.run_for(w, 0, 1801, 4000, 4000)
+        self.assertEqual(sum(l.startswith("fan status:") for l in lines), 3)
+
+    def test_missing_readings(self):
+        w = fand.FanWatch()
+        self.assertEqual(w.check(0.0, None, None, None, None, "starting", 3000), [])
+        self.assertIn("CPU ? C", w.check(1.0, 3000, None, None, None, "auto", 3000)[0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

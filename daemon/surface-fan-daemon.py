@@ -255,6 +255,64 @@ class FanLogic:
         self.sent, self.sent_at, self.force = rpm, now, False
 
 
+class FanWatch:
+    """Decides what to write to the journal about the fan, so a stall can be dated later. No I/O.
+
+    - a line when the reading moves by JUMP_RPM or more from the last logged reading,
+    - a warning once the reading has stayed below half the request for STALL_AFTER seconds,
+      and a line when it follows again,
+    - a status line every STATUS_EVERY seconds.
+    """
+    JUMP_RPM = 1000
+    STALL_AFTER = 60.0
+    STATUS_EVERY = 600.0
+
+    def __init__(self):
+        self.logged_rpm = None
+        self.low_since = None
+        self.stalled = False
+        self.status_at = None
+
+    @staticmethod
+    def _state(rpm, cpu, skin, asked, reason):
+        def num(v, fmt):
+            return "?" if v is None else format(v, fmt)
+        return (f"fan {num(rpm, 'd')} rpm, asked {num(asked, 'd')} ({reason}), "
+                f"CPU {num(cpu, '.0f')} C, skin {num(skin, '.1f')} C")
+
+    def check(self, now, rpm, cpu, skin, asked, reason, release):
+        """The lines to log for this reading (possibly none)."""
+        lines = []
+        state = self._state(rpm, cpu, skin, asked, reason)
+        if rpm is None:
+            return lines
+        if self.logged_rpm is None:
+            lines.append("fan watch: " + state)
+            self.logged_rpm, self.status_at = rpm, now
+        elif abs(rpm - self.logged_rpm) >= self.JUMP_RPM:
+            lines.append(f"fan speed changed from {self.logged_rpm} rpm: " + state)
+            self.logged_rpm = rpm
+        # stalled: a real request (above the hand-back value) and the fan well under half of it
+        low = asked is not None and asked > release and rpm < asked / 2
+        if low:
+            if self.low_since is None:
+                self.low_since = now
+            if not self.stalled and now - self.low_since >= self.STALL_AFTER:
+                self.stalled = True
+                lines.append(f"WARNING: fan not following the request for {now - self.low_since:.0f} s "
+                             f"(the EC may be stuck): " + state)
+        else:
+            self.low_since = None
+            if self.stalled:
+                self.stalled = False
+                lines.append("fan no longer behind the request: " + state)
+        if now - self.status_at >= self.STATUS_EVERY:
+            lines.append("fan status: " + state + (" [not following the request]" if self.stalled else ""))
+            self.status_at = now
+            self.logged_rpm = rpm
+        return lines
+
+
 # ------------------------------------------------- Surface EC (SAM) via cdev
 class SsamRequest(ctypes.Structure):                 # struct ssam_cdev_request, 40 bytes
     _pack_ = 1
@@ -386,6 +444,7 @@ class Daemon:
         self.args = args
         self.settings = load_settings(args.settings, log)
         self.logic = FanLogic(self.settings)
+        self.watch = FanWatch()
         self.ec = None
         self.cpu_path = None if args.simulate else find_cpu_temp_path()
         self.status = {"rpm": None, "cpu": None, "skin": None, "asked": None, "reason": "starting",
@@ -426,6 +485,9 @@ class Daemon:
                 if self.fails == 3:
                     log("fan request not acknowledged three times in a row")
         rpm = self.ec.fan_rpm()
+        for line in self.watch.check(now, rpm, cpu, skin, self.logic.sent, self.logic.reason,
+                                     self.settings["release_rpm"]):
+            log(line)
         self.status.update(rpm=rpm, cpu=cpu, skin=skin, asked=self.logic.sent, reason=self.logic.reason,
                            ec_ok=rpm is not None and self.fails < 3,
                            error="" if rpm is not None else "the EC stopped answering")
