@@ -27,21 +27,24 @@ hands the fan back to the EC's own curve, so that is the default release value.
 """
 import argparse, copy, ctypes, fcntl, glob, json, os, random, selectors, signal, socket, struct, sys, time
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 SOCKET_PATH = "/run/surface-fan-control/control.sock"
 SETTINGS_PATH = "/var/lib/surface-fan-control/settings.json"
 EC_PATH = "/dev/surface/aggregator"
 SKIN_SENSOR = "I_VTS1"
 
-RPM_MAX = 8500              # about what the EC itself runs at its hottest
+RPM_MAX = 8000              # highest speed that can be asked for: near 8500 the EC drives the fan at full power,
+                            # and on one Surface Pro 8 the fan then dropped to about 227 rpm and stayed there
 RPM_FIXED_MIN = 1000        # lowest fixed speed that can be asked for
 TEMP_MIN, TEMP_MAX = 20.0, 110.0
 MAX_POINTS = 12
 MAX_NAME = 40
 PERIOD = 1.0                # s between sensor readings
-SEND_GAP = 3.0              # s: at most one fan request per this long (except right after a settings change)
-REPEAT_EVERY = 60.0         # s: repeat the current request (the EC may forget it over a suspend)
-DOWN_STEP = 300             # rpm: largest drop per request, so the fan does not hunt
+SEND_GAP = 10.0             # s: at most one fan request per this long
+SETTINGS_GAP = 2.0          # s: the same, right after a settings change
+MIN_CHANGE = 400            # rpm: a curve asking for less of a change than this is not worth a request
+DOWN_HOLD = 30.0            # s: slow the fan down only after the curve has asked for less for this long
+REPEAT_EVERY = 600.0        # s: repeat the current request, in case the EC lost it (also sent after a suspend)
 
 # The five presets as shipped, each more aggressive than the one before. Points are [temperature C, minimum rpm].
 # Every preset has two tables: by CPU temperature and by surface (skin) temperature. The higher result wins.
@@ -53,9 +56,9 @@ DEFAULT_PRESETS = [
     {"name": "Cooler",
      "cpu": [[60, 3000], [72, 5500], [85, 8000]], "skin": [[47.0, 3000], [48.5, 5500], [50.0, 8000]]},
     {"name": "Aggressive",
-     "cpu": [[55, 3500], [68, 6000], [80, 8400]], "skin": [[45.0, 3500], [47.0, 6000], [49.0, 8400]]},
+     "cpu": [[55, 3500], [68, 6000], [80, 8000]], "skin": [[45.0, 3500], [47.0, 6000], [49.0, 8000]]},
     {"name": "Maximum",
-     "cpu": [[50, 4500], [62, 7000], [72, 8500]], "skin": [[43.0, 4500], [45.0, 7000], [47.0, 8500]]},
+     "cpu": [[50, 4500], [62, 7000], [72, 8000]], "skin": [[43.0, 4500], [45.0, 7000], [47.0, 8000]]},
 ]
 
 DEFAULT_SETTINGS = {
@@ -153,12 +156,40 @@ def clean_settings(new, current):
     return s
 
 
+def cap_stored(stored, log):
+    """Lower speeds above RPM_MAX in stored settings, so a file from a version with a higher limit stays usable."""
+    lowered = 0
+
+    def cap(value):
+        nonlocal lowered
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > RPM_MAX:
+            lowered += 1
+            return RPM_MAX
+        return value
+
+    def cap_tables(curve):
+        if isinstance(curve, dict):
+            for key in ("cpu", "skin"):
+                if isinstance(curve.get(key), list):
+                    curve[key] = [[p[0], cap(p[1])] if isinstance(p, list) and len(p) == 2 else p for p in curve[key]]
+
+    if "fixed_rpm" in stored:
+        stored["fixed_rpm"] = cap(stored["fixed_rpm"])
+    cap_tables(stored.get("custom"))
+    if isinstance(stored.get("presets"), list):
+        for preset in stored["presets"]:
+            cap_tables(preset)
+    if lowered:
+        log(f"lowered {lowered} stored speed(s) to the {RPM_MAX} rpm limit")
+    return stored
+
+
 def load_settings(path, log):
     try:
         with open(path) as f:
             stored = json.load(f)
         if isinstance(stored, dict):                 # ignore keys this version does not know
-            stored = {k: v for k, v in stored.items() if k in DEFAULT_SETTINGS}
+            stored = cap_stored({k: v for k, v in stored.items() if k in DEFAULT_SETTINGS}, log)
         return clean_settings(stored, DEFAULT_SETTINGS)
     except FileNotFoundError:
         return copy.deepcopy(DEFAULT_SETTINGS)
@@ -190,7 +221,11 @@ def interp(points, t):
 
 
 class FanLogic:
-    """Decides which minimum fan speed to ask for, and when to send it. No I/O."""
+    """Decides which minimum fan speed to ask for, and when to send it. No I/O.
+
+    Requests are kept few: small changes are skipped, and the fan is slowed down in one request once the curve
+    has asked for less for DOWN_HOLD seconds, to the highest speed it asked for in that time.
+    """
 
     def __init__(self, settings):
         self.settings = settings
@@ -199,11 +234,16 @@ class FanLogic:
         self.sent = None            # last rpm sent
         self.sent_at = None
         self.reason = "auto"
-        self.force = True           # send at the next opportunity, ignoring the gap and the slow descent
+        self.force = True           # send at the next opportunity, even if nothing changed
+        self.changed = False        # the settings changed: send any difference, without the usual waits
+        self.lower_since = None     # since when the curve has asked for less than was sent
+        self.lower_peak = 0         # the most it asked for in that time
+        self.retry_at = None        # after a failed request: not before this time
 
     def update_settings(self, settings):
         self.settings = settings
-        self.force = True
+        self.changed = True
+        self.lower_since = None
 
     def curve(self):
         s = self.settings
@@ -240,19 +280,42 @@ class FanLogic:
     def due(self, cpu, skin, now):
         """The rpm to send now, or None."""
         want = self.want(cpu, skin)
+        if self.retry_at is not None and now < self.retry_at:
+            return None
         if self.sent is None or self.force:
             return want
         since = now - self.sent_at
-        if since < SEND_GAP:
-            return None
-        if want > self.sent:                         # up: at once
-            return want
-        if want < self.sent:                         # down: in small steps
-            return max(want, self.sent - DOWN_STEP)
-        return want if since >= REPEAT_EVERY else None
+        if self.changed:
+            if want == self.sent:
+                self.changed = False
+            elif since >= SETTINGS_GAP:
+                return want
+            else:
+                return None
+        if want >= self.sent:
+            self.lower_since = None
+        elif self.lower_since is None:
+            self.lower_since, self.lower_peak = now, want
+        else:
+            self.lower_peak = max(self.lower_peak, want)
+        if since >= SEND_GAP:
+            if want - self.sent >= MIN_CHANGE:
+                return want
+            if self.lower_since is not None and now - self.lower_since >= DOWN_HOLD:
+                target = self.lower_peak
+                if self.sent - target >= MIN_CHANGE or target <= self.settings["release_rpm"]:
+                    return target
+                self.lower_since, self.lower_peak = now, want       # too small a drop: look again
+        return self.sent if since >= REPEAT_EVERY else None
 
     def record(self, rpm, now):
-        self.sent, self.sent_at, self.force = rpm, now, False
+        self.sent, self.sent_at = rpm, now
+        self.force = self.changed = False
+        self.lower_since = self.retry_at = None
+
+    def failed(self, now):
+        """The EC did not acknowledge the request: wait the usual gap before the next try."""
+        self.retry_at = now + SEND_GAP
 
 
 class FanWatch:
@@ -450,6 +513,7 @@ class Daemon:
         self.status = {"rpm": None, "cpu": None, "skin": None, "asked": None, "reason": "starting",
                        "ec_ok": False, "error": ""}
         self.fails = 0
+        self.slept = time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()     # s spent suspended
 
     # --- hardware
     def open_ec(self):
@@ -472,6 +536,10 @@ class Daemon:
     def tick(self, now):
         if not self.open_ec():
             return
+        slept = time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+        if slept - self.slept > 1.0:                 # back from a suspend: the EC may have forgotten the request
+            self.logic.force = True
+        self.slept = slept
         cpu = self.ec.cpu_temp() if self.ec.simulated else read_millidegrees(self.cpu_path)
         skin = self.ec.skin_temp()
         send = self.logic.due(cpu, skin, now)
@@ -481,7 +549,7 @@ class Daemon:
                 self.fails = 0
             else:
                 self.fails += 1
-                self.logic.sent_at = now             # wait the usual gap before the next try
+                self.logic.failed(now)
                 if self.fails == 3:
                     log("fan request not acknowledged three times in a row")
         rpm = self.ec.fan_rpm()

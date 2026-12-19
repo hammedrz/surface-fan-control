@@ -54,17 +54,17 @@ class Settings(unittest.TestCase):
         self.assertEqual(s["mode"], "custom")
 
     def test_editing_presets(self):
-        edited = presets_with(1, name="Evening", cpu=[[50, 3000], [70, 8500]])
+        edited = presets_with(1, name="Evening", cpu=[[50, 3000], [70, 7900]])
         s = fand.clean_settings({"presets": edited}, D)
         self.assertEqual(s["presets"][1]["name"], "Evening")
-        self.assertEqual(s["presets"][1]["cpu"], [[50.0, 3000], [70.0, 8500]])
+        self.assertEqual(s["presets"][1]["cpu"], [[50.0, 3000], [70.0, 7900]])
         self.assertEqual(s["presets"][0], fand.clean_settings({}, D)["presets"][0])
         self.assertNotEqual(fand.DEFAULT_PRESETS[1]["name"], "Evening")            # shipped values untouched
         back = fand.clean_settings({"presets": copy.deepcopy(fand.DEFAULT_PRESETS)}, s)
         self.assertEqual(back["presets"], D["presets"])
 
     def test_refusals(self):
-        bad = [{"mode": "turbo"}, {"preset": 6}, {"preset": 2.5}, {"fixed_rpm": 9000}, {"fixed_rpm": 500},
+        bad = [{"mode": "turbo"}, {"fixed_rpm": 8100}, {"preset": 6}, {"preset": 2.5}, {"fixed_rpm": 9000}, {"fixed_rpm": 500},
                {"fixed_rpm": "fast"}, {"fixed_rpm": True}, {"release_rpm": 0}, {"nonsense": 1},
                {"custom": {"cpu": [[60, 3000]]}},                     # one point
                {"custom": {"cpu": [[80, 3000], [60, 8000]]}},         # temperatures fall
@@ -102,6 +102,29 @@ class Settings(unittest.TestCase):
             self.assertEqual(fand.load_settings(path, msgs.append), D)
         self.assertEqual(len(msgs), 1)
 
+    def test_no_speed_above_the_limit(self):
+        self.assertEqual(fand.RPM_MAX, 8000)
+        for p in fand.DEFAULT_PRESETS:
+            self.assertLessEqual(max(rpm for t in ("cpu", "skin") for _, rpm in p[t]), 8000)
+
+    def test_file_with_higher_speeds_is_lowered_not_dropped(self):
+        stored = copy.deepcopy(D)
+        stored.update(mode="custom", fixed_rpm=8500)
+        stored["custom"] = {"cpu": [[60.0, 4800], [73.0, 6500], [88.0, 8500]], "skin": [[43.0, 4500], [47.0, 8500]]}
+        stored["presets"][4].update(name="Mine", cpu=[[50.0, 4500], [62.0, 8400], [72.0, 8500]])
+        msgs = []
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "settings.json")
+            with open(path, "w") as f:
+                json.dump(stored, f)
+            s = fand.load_settings(path, msgs.append)
+        self.assertEqual((s["mode"], s["fixed_rpm"]), ("custom", 8000))
+        self.assertEqual(s["custom"], {"cpu": [[60.0, 4800], [73.0, 6500], [88.0, 8000]],
+                                       "skin": [[43.0, 4500], [47.0, 8000]]})
+        self.assertEqual(s["presets"][4]["name"], "Mine")
+        self.assertEqual(s["presets"][4]["cpu"], [[50.0, 4500], [62.0, 8000], [72.0, 8000]])
+        self.assertEqual(msgs, ["lowered 5 stored speed(s) to the 8000 rpm limit"])
+
 
 class Logic(unittest.TestCase):
     def make(self, **over):
@@ -132,8 +155,8 @@ class Logic(unittest.TestCase):
         self.assertEqual(lg.reason, "skin")
 
     def test_edited_preset_is_used(self):
-        lg = self.make(mode="preset", preset=1, presets=presets_with(0, cpu=[[40, 8500], [50, 8500]]))
-        self.assertEqual(self.settle(lg, 45, 30), 8500)
+        lg = self.make(mode="preset", preset=1, presets=presets_with(0, cpu=[[40, 7800], [50, 7800]]))
+        self.assertEqual(self.settle(lg, 45, 30), 7800)
 
     def test_custom_mode(self):
         lg = self.make(mode="custom", custom=CURVE)
@@ -142,45 +165,74 @@ class Logic(unittest.TestCase):
 
     def test_no_surface_sensor(self):
         lg = self.make(mode="preset", preset=5)
-        self.assertEqual(self.settle(lg, 72, None), 8500)
+        self.assertEqual(self.settle(lg, 72, None), 8000)
+
+    def drive(self, lg, temps, start=0.0):
+        """Feed one CPU temperature per second; returns [(time, rpm)] of the requests."""
+        sent = []
+        for i, cpu in enumerate(temps, 1):
+            rpm = lg.due(cpu, None, start + i)
+            if rpm is not None:
+                lg.record(rpm, start + i)
+                sent.append((start + i, rpm))
+        return sent
 
     def test_timing(self):
         lg = self.make(mode="preset", preset=3)
-        t, sent = 0.0, []
-
-        def run(cpu, seconds):
-            nonlocal t
-            for _ in range(seconds):
-                t += 1.0
-                rpm = lg.due(cpu, None, t)
-                if rpm is not None:
-                    lg.record(rpm, t)
-                    sent.append((t, rpm))
-
-        run(40, 5)
-        self.assertEqual(sent, [(1.0, 3000)])                           # first reading sends at once
-        run(90, 30)
-        self.assertEqual(sent[-1][1], 8000)
-        up = [s for s in sent if s[1] > 3000]
-        self.assertTrue(all(b[1] >= a[1] for a, b in zip(up, up[1:])))
-        n = len(sent)
-        run(40, 120)
-        down = sent[n:]
-        self.assertTrue(all(a[1] - b[1] <= fand.DOWN_STEP for a, b in zip([sent[n - 1]] + down, down)))
+        sent = self.drive(lg, [40] * 5 + [90] * 60 + [40] * 120)
+        self.assertEqual(sent[0], (1.0, 3000))                          # first reading sends at once
         self.assertTrue(all(b[0] - a[0] >= fand.SEND_GAP for a, b in zip(sent, sent[1:])))
+        self.assertTrue(all(abs(b[1] - a[1]) >= fand.MIN_CHANGE for a, b in zip(sent, sent[1:])))
+        up = [s for s in sent if 5 < s[0] <= 65]
+        self.assertEqual(up[-1][1], 8000)
+        self.assertLessEqual(up[0][0], 12.0)                            # heat is answered within about the gap
+        down = [s for s in sent if s[0] > 65]
+        self.assertGreaterEqual(down[0][0], 65 + fand.DOWN_HOLD)        # slowing down waits
         self.assertEqual(sent[-1][1], 3000)
+        self.assertLessEqual(len(down), 3)                              # and is not done in many small steps
 
-    def test_settings_change_applies_at_once(self):
+    def test_small_changes_are_not_sent(self):
+        lg = self.make(mode="preset", preset=3)                         # about 200 rpm per degree at 66 C
+        sent = self.drive(lg, [66, 67, 65, 66, 67] * 60)
+        self.assertEqual(len(sent), 1)
+
+    def test_short_dips_do_not_slow_the_fan(self):
+        lg = self.make(mode="preset", preset=3)
+        self.drive(lg, [85] * 60)
+        self.assertEqual(self.drive(lg, ([60] * 15 + [85] * 15) * 10, 60.0), [])
+
+    def test_slow_cooling_is_followed_and_released(self):
+        lg = self.make(mode="preset", preset=3)
+        sent = self.drive(lg, [85 - i / 20 for i in range(600)] + [55] * 120)
+        self.assertEqual(sent[-1][1], 3000)                             # handed back even after a last small step
+        rpms = [r for _, r in sent][1:]
+        self.assertEqual(rpms, sorted(rpms, reverse=True))
+
+    def test_settings_change_applies_without_the_waits(self):
         lg = self.make(mode="fixed", fixed_rpm=8000)
         lg.record(lg.due(50, None, 1.0), 1.0)
         lg.update_settings(fand.clean_settings({"mode": "auto"}, lg.settings))
-        self.assertEqual(lg.due(50, None, 1.5), 3000)                   # no gap, no slow descent
+        self.assertIsNone(lg.due(50, None, 1.5))                        # two changes in a row: one request
+        self.assertEqual(lg.due(50, None, 3.0), 3000)                   # no hold, no minimum change
+        lg.record(3000, 3.0)
+        lg.update_settings(fand.clean_settings({"fixed_rpm": 5000}, lg.settings))
+        self.assertIsNone(lg.due(50, None, 20.0))                       # nothing changes for the fan: no request
 
     def test_repeat(self):
         lg = self.make()
         lg.record(lg.due(50, None, 1.0), 1.0)
-        self.assertIsNone(lg.due(50, None, 30.0))
-        self.assertEqual(lg.due(50, None, 62.0), 3000)
+        self.assertIsNone(lg.due(50, None, 600.0))
+        self.assertEqual(lg.due(50, None, 601.0), 3000)
+        lg.record(3000, 601.0)
+        lg.force = True                                                 # back from a suspend
+        self.assertEqual(lg.due(50, None, 602.0), 3000)
+
+    def test_failed_request_waits_before_the_next_try(self):
+        lg = self.make()
+        self.assertEqual(lg.due(50, None, 1.0), 3000)
+        lg.failed(1.0)
+        self.assertIsNone(lg.due(50, None, 2.0))
+        self.assertEqual(lg.due(50, None, 1.0 + fand.SEND_GAP), 3000)
 
 
 class Watch(unittest.TestCase):

@@ -63,8 +63,10 @@ Other things that differ between models:
   Another EC may treat 0 as "no minimum". The value is adjustable (editor window, Advanced).
 - **Surface sensor.** The surface table uses the EC sensor named `I_VTS1`. Where a device has no sensor of that
   name, only the CPU table is used.
-- **Top speed.** Requests are capped at 8500 rpm, about what the Pro 8's EC runs by itself at its hottest. A model
-  with a different fan may have a different sensible maximum.
+- **Top speed.** Requests are capped at 8000 rpm in every mode. Near 8500 rpm the Pro 8's EC drives the fan at full
+  power, and on one device the fan then dropped to about 227 rpm and stayed there; whether that was the cause is not
+  proven. The EC's own curve is not affected by this limit and still goes to full power at 52 °C. A model with a
+  different fan may have a different sensible maximum.
 
 If the daemon cannot use a device it says why: `surface-fanctl` prints the problem, for example that the EC does not
 answer the fan speed request.
@@ -124,6 +126,13 @@ surface-fanctl fixed 7000
 surface-fanctl custom
 surface-fanctl auto
 ```
+
+## How often it talks to the EC
+
+The temperatures are read every second, but a new speed is requested only when it matters: at most every 10 s, only
+for a change of 400 rpm or more, and downwards only after the curve has asked for less for 30 s. So the speed asked for
+can be up to 300 rpm away from the curve. The current request is repeated every 10 minutes and after a suspend. A
+change of settings is sent at once (at most every 2 s).
 
 ## Known limits
 

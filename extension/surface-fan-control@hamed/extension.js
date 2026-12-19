@@ -55,7 +55,7 @@ const PlotArea = GObject.registerClass({
         super._init({style_class: 'surface-fan-plot', reactive: true, x_expand: true});
         this._axis = axis;
         this._color = color;
-        this._view = {points: [], ghost: false, live: null, fixedRpm: 0, release: 0, rpmMax: 8500};
+        this._view = {points: [], ghost: false, live: null, fixedRpm: 0, release: 0, rpmMax: 8000};
         this._dragIndex = -1;
         this._grab = null;
         this.dragging = false;
@@ -242,7 +242,7 @@ class FanButton extends PanelMenu.Button {
         this._sliderDragging = false;
         this._settingSlider = false;
         this._reply = null;
-        this._limits = {rpm_fixed_min: 1000, rpm_max: 8500};
+        this._limits = {rpm_fixed_min: 1000, rpm_max: 8000};
 
         const box = new St.BoxLayout({style_class: 'panel-status-indicators-box'});
         box.add_child(new St.Icon({
