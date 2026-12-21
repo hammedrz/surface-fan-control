@@ -27,7 +27,7 @@ hands the fan back to the EC's own curve, so that is the default release value.
 """
 import argparse, copy, ctypes, fcntl, glob, json, os, random, selectors, signal, socket, struct, sys, time
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 SOCKET_PATH = "/run/surface-fan-control/control.sock"
 SETTINGS_PATH = "/var/lib/surface-fan-control/settings.json"
 EC_PATH = "/dev/surface/aggregator"
