@@ -6,6 +6,10 @@ import GLib from 'gi://GLib';
 
 export const SOCKET_PATH = GLib.getenv('SURFACE_FAN_SOCKET') ?? '/run/surface-fan-control/control.sock';
 
+export const SERVICE = 'surface-fan-control.service';
+const RESTART_TIMEOUT_MS = 120000;      // includes the time to type a password
+
+Gio._promisify(Gio.DBusConnection.prototype, 'call');
 Gio._promisify(Gio.SocketClient.prototype, 'connect_async');
 Gio._promisify(Gio.OutputStream.prototype, 'write_all_async');
 Gio._promisify(Gio.DataInputStream.prototype, 'read_line_async', 'read_line_finish_utf8');
@@ -40,6 +44,28 @@ export async function call(request, cancellable = null) {
 
 export const getStatus = cancellable => call({cmd: 'status'}, cancellable);
 export const setSettings = (settings, cancellable) => call({cmd: 'set', settings}, cancellable);
+
+/**
+ * Ask systemd to restart the fan service (or start it, if it is stopped). The desktop asks for the
+ * administrator password. Returns true once systemd has accepted the request, which is before the
+ * daemon answers again, and false if the password was not given. Throws on any other problem.
+ */
+export async function restartService(cancellable = null) {
+    try {
+        await Gio.DBus.system.call('org.freedesktop.systemd1', '/org/freedesktop/systemd1',
+            'org.freedesktop.systemd1.Manager', 'RestartUnit',
+            new GLib.Variant('(ss)', [SERVICE, 'replace']), new GLib.VariantType('(o)'),
+            Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, RESTART_TIMEOUT_MS, cancellable);
+        return true;
+    } catch (e) {
+        if (e.matches?.(Gio.DBusError, Gio.DBusError.ACCESS_DENIED) ||
+            e.matches?.(Gio.DBusError, Gio.DBusError.INTERACTIVE_AUTHORIZATION_REQUIRED))
+            return false;
+        if (e instanceof GLib.Error)
+            Gio.DBusError.strip_remote_error(e);
+        throw e;
+    }
+}
 
 /** "6,240 rpm" */
 export function formatRpm(rpm) {

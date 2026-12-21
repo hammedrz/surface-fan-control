@@ -116,6 +116,10 @@ Click the fan button:
 - The bar below picks the mode: **Auto**, presets **1–5**, **Custom**, **Fixed**. **Fixed** shows a slider.
 - **Edit presets…** opens a window where the five presets and the custom curve can be edited point by point,
   renamed, and reset to how they shipped.
+- **Restart fan service** restarts the background service, or starts it if it is stopped. GNOME asks for your password.
+
+The service also comes back by itself, after about 5 seconds, if it crashes or is ended from a system monitor (it is
+listed there as `python3`). To stop it on purpose use `sudo systemctl stop surface-fan-control`.
 
 From a terminal:
 

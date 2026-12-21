@@ -11,7 +11,9 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Slider from 'resource:///org/gnome/shell/ui/slider.js';
 
-import {getStatus, setSettings, formatRpm, formatTemp, describeAsked} from './client.js';
+import {
+    SERVICE, getStatus, setSettings, restartService, formatRpm, formatTemp, describeAsked,
+} from './client.js';
 import {AXES, COLORS, Geometry, drawPlot, interp, movePoint} from './curveDraw.js';
 
 // Sit right after the first of these status-area buttons that exists.
@@ -239,6 +241,7 @@ class FanButton extends PanelMenu.Button {
         this._sliderApplyId = 0;
         this._busy = false;
         this._gone = false;
+        this._restarting = false;
         this._sliderDragging = false;
         this._settingSlider = false;
         this._reply = null;
@@ -323,6 +326,11 @@ class FanButton extends PanelMenu.Button {
         hideOrnament(edit);
         edit.connect('activate', () => this._extension.openPreferences());
         this.menu.addMenuItem(edit);
+
+        this._restartItem = new PopupMenu.PopupMenuItem('Restart fan service');
+        hideOrnament(this._restartItem);
+        this._restartItem.connect('activate', () => this._restart());
+        this.menu.addMenuItem(this._restartItem);
     }
 
     _addPlot(key, axis, color) {
@@ -371,6 +379,25 @@ class FanButton extends PanelMenu.Button {
         this._skinPlot.dragging = false;
         if (this._reply)
             this._show(this._reply);
+    }
+
+    /** The menu closes on the click, which leaves the screen free for the password prompt. */
+    async _restart() {
+        if (this._restarting)
+            return;
+        this._restarting = true;
+        this._restartItem.setSensitive(false);
+        try {
+            await restartService(this._cancellable);
+        } catch (e) {
+            if (!this._gone)
+                Main.notifyError('The fan service was not restarted', e.message);
+        }
+        if (this._gone)
+            return;
+        this._restarting = false;
+        this._restartItem.setSensitive(true);
+        this._refreshNow();
     }
 
     _sliderRpm() {
@@ -502,18 +529,21 @@ class FanButton extends PanelMenu.Button {
         this._sliderItem.visible = settings.mode === 'fixed';
         if (!this._sliderDragging && !this._sliderApplyId)
             this._setSliderRpm(settings.fixed_rpm);
+        this._restartItem.label.text = 'Restart fan service';
         this._setReactive(true);
     }
 
     _showUnavailable(error) {
         this._panelLabel.visible = false;
         this._rpmLabel.text = '– rpm';
-        this._askedLabel.text = error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND) ||
-            error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CONNECTION_REFUSED)
-            ? 'The fan service is not running (surface-fan-control.service)'
+        const stopped = error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND) ||
+            error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CONNECTION_REFUSED);
+        this._askedLabel.text = stopped
+            ? `The fan service is not running (${SERVICE})`
             : `Fan service: ${error.message}`;
         this._askedLabel.add_style_class_name('surface-fan-problem');
         this._modeLabel.text = '';
+        this._restartItem.label.text = stopped ? 'Start fan service' : 'Restart fan service';
         this._setReactive(false);
     }
 

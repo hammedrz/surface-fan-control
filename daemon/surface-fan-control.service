@@ -7,7 +7,8 @@ ExecStart=/usr/bin/python3 -I /usr/local/sbin/surface-fan-daemon
 RuntimeDirectory=surface-fan-control
 RuntimeDirectoryMode=0755
 StateDirectory=surface-fan-control
-Restart=on-failure
+# always: also after a system monitor ends it, which is a clean exit. "systemctl stop" still stops it.
+Restart=always
 RestartSec=5
 ProtectHome=yes
 PrivateTmp=yes
